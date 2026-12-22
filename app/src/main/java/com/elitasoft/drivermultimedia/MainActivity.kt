@@ -1,72 +1,69 @@
 package com.elitasoft.drivermultimedia
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
-import android.net.Uri
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.widget.Button
-import android.widget.Toast
 import android.widget.LinearLayout
-import android.widget.TextView
-import android.graphics.Color
-import android.view.Gravity
+import android.widget.Toast
 
-/*
 class MainActivity : Activity() {
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-
-        val text = TextView(this).apply {
-            text = "TEST RADI\n\nDriver Multimedia"
-            textSize = 30f
-            setTextColor(Color.BLACK)
-            setBackgroundColor(Color.WHITE)
-            gravity = android.view.Gravity.CENTER
-        }
-
-        setContentView(text)
+    companion object {
+        private const val BLUETOOTH_PERMISSION_REQUEST = 100
     }
-}
-*/
-
-
-class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        createLayout()
+
+        requestBluetoothPermissions()
+    }
+
+    private fun createLayout() {
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+            gravity = android.view.Gravity.CENTER
             setPadding(40, 40, 40, 40)
-            setBackgroundColor(Color.WHITE)
+            fitsSystemWindows = true
         }
 
         val startButton = Button(this).apply {
             text = "START DRIVER"
-            textSize = 20f
+            textSize = 22f
         }
 
         val stopButton = Button(this).apply {
             text = "STOP DRIVER"
+            textSize = 22f
+        }
+
+        val monitorButton = Button(this).apply {
+            text = "START BLUETOOTH MONITOR"
             textSize = 20f
         }
 
         val buttonParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
-            180
-        )
-
-        buttonParams.bottomMargin = 40
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            bottomMargin = 30
+        }
 
         layout.addView(startButton, buttonParams)
 
+        layout.addView(stopButton, buttonParams)
+
         layout.addView(
-            stopButton,
+            monitorButton,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                180
+                LinearLayout.LayoutParams.WRAP_CONTENT
             )
         )
 
@@ -79,53 +76,57 @@ class MainActivity : Activity() {
         stopButton.setOnClickListener {
             stopDriverRecording()
         }
-    }
 
-    private fun startDriverRecording() {
-
-        val uri = Uri.parse(
-            "com.trydriver.driver://actions?intent=start_recording"
-        )
-
-        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-            setPackage("com.trydriver.driver")
-        }
-
-        try {
-            startActivity(intent)
-
-            Toast.makeText(
-                this,
-                "START Intent sent to Driver App",
-                Toast.LENGTH_LONG
-            ).show()
-
-        } catch (e: Exception) {
-
-            Toast.makeText(
-                this,
-                "Start Error: ${e.message}",
-                Toast.LENGTH_LONG
-            ).show()
+        monitorButton.setOnClickListener {
+            startBluetoothService()
         }
     }
 
-    private fun stopDriverRecording() {
+    private fun requestBluetoothPermissions() {
 
-        val uri = Uri.parse(
-            "com.trydriver.driver://actions?intent=stop_recording"
-        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
 
-        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-            setPackage("com.trydriver.driver")
+            val permissions = arrayOf(
+                Manifest.permission.BLUETOOTH_CONNECT,
+                Manifest.permission.BLUETOOTH_SCAN
+            )
+
+            val missingPermissions = permissions.filter {
+                checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+            }
+
+            if (missingPermissions.isNotEmpty()) {
+
+                requestPermissions(
+                    missingPermissions.toTypedArray(),
+                    BLUETOOTH_PERMISSION_REQUEST
+                )
+
+            } else {
+
+                startBluetoothService()
+            }
+
+        } else {
+
+            startBluetoothService()
         }
+    }
+
+    private fun startBluetoothService() {
 
         try {
-            startActivity(intent)
+
+            val intent = Intent(
+                this,
+                BluetoothService::class.java
+            )
+
+            startForegroundService(intent)
 
             Toast.makeText(
                 this,
-                "STOP Intent sent to Driver App",
+                "Bluetooth monitor started",
                 Toast.LENGTH_SHORT
             ).show()
 
@@ -133,7 +134,73 @@ class MainActivity : Activity() {
 
             Toast.makeText(
                 this,
-                "STOP Error: ${e.message}",
+                "Service error: ${e.message}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun startDriverRecording() {
+
+        val uri = android.net.Uri.parse(
+            "com.trydriver.driver://actions?intent=start_recording"
+        )
+
+        val intent = Intent(
+            Intent.ACTION_VIEW,
+            uri
+        ).apply {
+            setPackage("com.trydriver.driver")
+        }
+
+        try {
+
+            startActivity(intent)
+
+            Toast.makeText(
+                this,
+                "START poslati",
+                Toast.LENGTH_SHORT
+            ).show()
+
+        } catch (e: Exception) {
+
+            Toast.makeText(
+                this,
+                "START greška: ${e.message}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun stopDriverRecording() {
+
+        val uri = android.net.Uri.parse(
+            "com.trydriver.driver://actions?intent=stop_recording"
+        )
+
+        val intent = Intent(
+            Intent.ACTION_VIEW,
+            uri
+        ).apply {
+            setPackage("com.trydriver.driver")
+        }
+
+        try {
+
+            startActivity(intent)
+
+            Toast.makeText(
+                this,
+                "STOP poslati",
+                Toast.LENGTH_SHORT
+            ).show()
+
+        } catch (e: Exception) {
+
+            Toast.makeText(
+                this,
+                "STOP greška: ${e.message}",
                 Toast.LENGTH_LONG
             ).show()
         }
