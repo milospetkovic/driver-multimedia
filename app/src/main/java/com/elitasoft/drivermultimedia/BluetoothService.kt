@@ -11,7 +11,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import android.widget.Toast
 
@@ -183,6 +185,8 @@ class BluetoothService : Service() {
             return
         }
 
+        showToast("Šaljem START Driver...")
+
         val uri = Uri.parse(
             "com.trydriver.driver://actions?intent=start_recording"
         )
@@ -226,6 +230,8 @@ class BluetoothService : Service() {
         val uri = Uri.parse(
             "com.trydriver.driver://actions?intent=stop_recording"
         )
+
+        showToast("Šaljem STOP Driver...")
 
         val intent = Intent(
             Intent.ACTION_VIEW,
@@ -299,5 +305,11 @@ class BluetoothService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? {
         return null
+    }
+
+    private fun showToast(message: String) {
+        Handler(Looper.getMainLooper()).post {
+            Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
+        }
     }
 }
