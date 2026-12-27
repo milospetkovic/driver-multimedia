@@ -4,8 +4,10 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.Toast
@@ -13,22 +15,19 @@ import android.widget.Toast
 class MainActivity : Activity() {
 
     companion object {
-        private const val BLUETOOTH_PERMISSION_REQUEST = 100
+        private const val PERMISSIONS_REQUEST_CODE = 100
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
         createLayout()
-
-        requestBluetoothPermissions()
+        requestRequiredPermissions()
     }
 
     private fun createLayout() {
-
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = android.view.Gravity.CENTER
+            gravity = Gravity.CENTER
             setPadding(40, 40, 40, 40)
             fitsSystemWindows = true
         }
@@ -56,9 +55,7 @@ class MainActivity : Activity() {
         }
 
         layout.addView(startButton, buttonParams)
-
         layout.addView(stopButton, buttonParams)
-
         layout.addView(
             monitorButton,
             LinearLayout.LayoutParams(
@@ -69,140 +66,66 @@ class MainActivity : Activity() {
 
         setContentView(layout)
 
-        startButton.setOnClickListener {
-            startDriverRecording()
+        startButton.setOnClickListener { sendDriverAction("start_recording") }
+        stopButton.setOnClickListener { sendDriverAction("stop_recording") }
+        monitorButton.setOnClickListener { startBluetoothService() }
+    }
+
+    private fun requestRequiredPermissions() {
+        val permissions = mutableListOf<String>()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            permissions += Manifest.permission.BLUETOOTH_CONNECT
+            permissions += Manifest.permission.BLUETOOTH_SCAN
         }
 
-        stopButton.setOnClickListener {
-            stopDriverRecording()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            permissions += Manifest.permission.POST_NOTIFICATIONS
         }
 
-        monitorButton.setOnClickListener {
+        val missing = permissions.filter {
+            checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        }
+
+        if (missing.isNotEmpty()) {
+            requestPermissions(missing.toTypedArray(), PERMISSIONS_REQUEST_CODE)
+        } else {
             startBluetoothService()
         }
     }
 
-    private fun requestBluetoothPermissions() {
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-
-            val permissions = arrayOf(
-                Manifest.permission.BLUETOOTH_CONNECT,
-                Manifest.permission.BLUETOOTH_SCAN
-            )
-
-            val missingPermissions = permissions.filter {
-                checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
-            }
-
-            if (missingPermissions.isNotEmpty()) {
-
-                requestPermissions(
-                    missingPermissions.toTypedArray(),
-                    BLUETOOTH_PERMISSION_REQUEST
-                )
-
-            } else {
-
-                startBluetoothService()
-            }
-
-        } else {
-
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == PERMISSIONS_REQUEST_CODE) {
             startBluetoothService()
         }
     }
 
     private fun startBluetoothService() {
-
         try {
-
-            val intent = Intent(
-                this,
-                BluetoothService::class.java
-            )
-
+            val intent = Intent(this, BluetoothService::class.java)
             startForegroundService(intent)
-
-            Toast.makeText(
-                this,
-                "Bluetooth monitor started",
-                Toast.LENGTH_SHORT
-            ).show()
-
+            Toast.makeText(this, "Bluetooth monitor started", Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
-
-            Toast.makeText(
-                this,
-                "Service error: ${e.message}",
-                Toast.LENGTH_LONG
-            ).show()
+            Toast.makeText(this, "Service error: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
 
-    private fun startDriverRecording() {
-
-        val uri = android.net.Uri.parse(
-            "com.trydriver.driver://actions?intent=start_recording"
-        )
-
-        val intent = Intent(
-            Intent.ACTION_VIEW,
-            uri
-        ).apply {
+    private fun sendDriverAction(actionParam: String) {
+        val uri = Uri.parse("com.trydriver.driver://actions?intent=$actionParam")
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
             setPackage("com.trydriver.driver")
         }
 
         try {
-
             startActivity(intent)
-
-            Toast.makeText(
-                this,
-                "START poslati",
-                Toast.LENGTH_SHORT
-            ).show()
-
+            Toast.makeText(this, "Poslato: $actionParam", Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
-
-            Toast.makeText(
-                this,
-                "START greška: ${e.message}",
-                Toast.LENGTH_LONG
-            ).show()
-        }
-    }
-
-    private fun stopDriverRecording() {
-
-        val uri = android.net.Uri.parse(
-            "com.trydriver.driver://actions?intent=stop_recording"
-        )
-
-        val intent = Intent(
-            Intent.ACTION_VIEW,
-            uri
-        ).apply {
-            setPackage("com.trydriver.driver")
-        }
-
-        try {
-
-            startActivity(intent)
-
-            Toast.makeText(
-                this,
-                "STOP poslati",
-                Toast.LENGTH_SHORT
-            ).show()
-
-        } catch (e: Exception) {
-
-            Toast.makeText(
-                this,
-                "STOP greška: ${e.message}",
-                Toast.LENGTH_LONG
-            ).show()
+            Toast.makeText(this, "Greška ($actionParam): ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
 }

@@ -5,6 +5,7 @@
         <package android:name="com.trydriver.driver" />
     </queries>
 
+    <!-- Notifications (Android 13+ / Android 16) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Bluetooth -->
@@ -30,6 +31,13 @@
             </intent-filter>
 
         </activity>
+
+        <activity
+            android:name=".ConfirmStartActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:theme="@android:style/Theme.DeviceDefault.Dialog.Alert" />
 
         <service
             android:name=".BluetoothService"

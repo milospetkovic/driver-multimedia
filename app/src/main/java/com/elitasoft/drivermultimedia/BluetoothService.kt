@@ -3,8 +3,11 @@ package com.elitasoft.drivermultimedia
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -21,67 +24,75 @@ class BluetoothService : Service() {
 
     companion object {
         private const val TAG = "DriverBluetooth"
-        private const val CHANNEL_ID = "driver_bluetooth"
-        private const val NOTIFICATION_ID = 1001
+        private const val CHANNEL_MONITOR = "driver_bluetooth"
+        private const val CHANNEL_CONFIRM = "driver_confirm"
+
+        private const val NOTIFICATION_MONITOR_ID = 1001
+        private const val NOTIFICATION_CONFIRM_ID = 1002
+
+        const val CMD_CONFIRM_START = "com.elitasoft.drivermultimedia.CMD_CONFIRM_START"
+        const val CMD_DISMISS_START = "com.elitasoft.drivermultimedia.CMD_DISMISS_START"
 
         private const val CAR_NAME = "Misko Milfer"
+        private const val PREFS_NAME = "driver_prefs"
+        private const val KEY_RECORDING = "driver_recording"
+        private const val KEY_CAR_MAC = "car_mac"
+
+        private const val CONNECT_DELAY_MS = 1_500L
+        private const val STOP_DEBOUNCE_MS = 8_000L
     }
 
-    private var driverRecording = false
+    private val handler = Handler(Looper.getMainLooper())
+    private var pendingStartPromptRunnable: Runnable? = null
+    private var pendingStopRunnable: Runnable? = null
+    private var isReceiverRegistered = false
+
+    private val prefs by lazy {
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    private var driverRecording: Boolean
+        get() = prefs.getBoolean(KEY_RECORDING, false)
+        set(value) = prefs.edit().putBoolean(KEY_RECORDING, value).apply()
+
+    private var savedCarMac: String?
+        get() = prefs.getString(KEY_CAR_MAC, null)
+        set(value) = prefs.edit().putString(KEY_CAR_MAC, value).apply()
 
     private val bluetoothReceiver = object : BroadcastReceiver() {
-
         override fun onReceive(context: Context, intent: Intent) {
-
-            val device =
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(
-                        BluetoothDevice.EXTRA_DEVICE,
-                        BluetoothDevice::class.java
-                    )
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra(
-                        BluetoothDevice.EXTRA_DEVICE
-                    )
-                }
-
-            if (device == null) {
-                return
+            val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
             }
+            if (device == null) return
 
             val deviceName = try {
                 device.name
-            } catch (e: SecurityException) {
+            } catch (_: SecurityException) {
                 null
             }
 
-            if (deviceName != CAR_NAME) {
-                return
+            val isTargetCar = (savedCarMac != null && device.address == savedCarMac) || (deviceName == CAR_NAME)
+            if (!isTargetCar) return
+
+            if (deviceName == CAR_NAME && savedCarMac != device.address) {
+                savedCarMac = device.address
             }
 
             when (intent.action) {
-
                 BluetoothDevice.ACTION_ACL_CONNECTED -> {
-
-                    Toast.makeText(
-                        context,
-                        "BLUETOOTH CONNECTED: $CAR_NAME",
-                        Toast.LENGTH_LONG
-                    ).show()
-
-                    startDriverRecording()
+                    cancelPendingStop()
+                    showToast("BT povezan: $CAR_NAME")
+                    scheduleStartConfirmation()
                 }
-
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
-
-                    Toast.makeText(
-                        context,
-                        "BLUETOOTH DISCONNECTED: $CAR_NAME",
-                        Toast.LENGTH_LONG
-                    ).show()
-
-                    stopDriverRecording()
+                    cancelPendingStartPrompt()
+                    dismissConfirmNotification()
+                    showToast("BT prekinut, čekam 8s...")
+                    scheduleStopRecording()
                 }
             }
         }
@@ -89,227 +100,224 @@ class BluetoothService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-
-        Log.d(TAG, "BluetoothService started")
-
-        createNotificationChannel()
-
-        startForeground(
-            NOTIFICATION_ID,
-            createNotification()
-        )
-
+        createNotificationChannels()
+        startForeground(NOTIFICATION_MONITOR_ID, createMonitorNotification())
         registerBluetoothReceiver()
+        syncBondedCar()
+    }
 
-        checkBluetooth()
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            CMD_CONFIRM_START -> {
+                dismissConfirmNotification()
+                startDriverRecording()
+            }
+            CMD_DISMISS_START -> {
+                dismissConfirmNotification()
+                showToast("Pokretanje vožnje preskočeno")
+            }
+        }
+        return START_STICKY
     }
 
     private fun registerBluetoothReceiver() {
-
+        if (isReceiverRegistered) return
         val filter = IntentFilter().apply {
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
         }
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-
-            registerReceiver(
-                bluetoothReceiver,
-                filter,
-                RECEIVER_EXPORTED
-            )
-
+            registerReceiver(bluetoothReceiver, filter, RECEIVER_EXPORTED)
         } else {
-
             @Suppress("DEPRECATION")
-            registerReceiver(
-                bluetoothReceiver,
-                filter
-            )
+            registerReceiver(bluetoothReceiver, filter)
         }
-
-        Log.d(TAG, "Bluetooth receiver registered")
+        isReceiverRegistered = true
     }
 
-    private fun checkBluetooth() {
-
-        val bluetoothAdapter =
-            android.bluetooth.BluetoothAdapter.getDefaultAdapter()
-
-        if (bluetoothAdapter == null) {
-            Log.d(TAG, "Bluetooth not available")
-            return
-        }
-
-        if (!bluetoothAdapter.isEnabled) {
-            Log.d(TAG, "Bluetooth is disabled")
-            return
-        }
+    private fun syncBondedCar() {
+        val manager = getSystemService(BluetoothManager::class.java)
+        val adapter: BluetoothAdapter? = manager?.adapter
+        if (adapter == null || !adapter.isEnabled) return
 
         try {
-
-            val bondedDevices = bluetoothAdapter.bondedDevices
-
-            for (device in bondedDevices) {
-
-                val name = device.name
-
-                Log.d(
-                    TAG,
-                    "Paired Bluetooth device: $name"
-                )
-
-                if (name == CAR_NAME) {
-
-                    Log.d(
-                        TAG,
-                        "CAR FOUND: $CAR_NAME"
-                    )
-                }
+            adapter.bondedDevices?.firstOrNull { it.name == CAR_NAME }?.let { car ->
+                savedCarMac = car.address
+                showToast("Auto pronađen: $CAR_NAME")
+                Log.d(TAG, "CAR FOUND: $CAR_NAME (${car.address})")
             }
-
         } catch (e: SecurityException) {
-
-            Log.e(
-                TAG,
-                "Bluetooth permission missing",
-                e
-            )
+            Log.e(TAG, "Missing BLUETOOTH_CONNECT permission", e)
         }
+    }
+
+    private fun scheduleStartConfirmation() {
+        if (driverRecording) {
+            Log.d(TAG, "Confirmation skipped - already recording")
+            return
+        }
+        cancelPendingStartPrompt()
+        val runnable = Runnable { promptStartConfirmation() }
+        pendingStartPromptRunnable = runnable
+        handler.postDelayed(runnable, CONNECT_DELAY_MS)
+    }
+
+    private fun cancelPendingStartPrompt() {
+        pendingStartPromptRunnable?.let { handler.removeCallbacks(it) }
+        pendingStartPromptRunnable = null
+    }
+
+    private fun promptStartConfirmation() {
+        showConfirmNotification()
+
+        val dialogIntent = Intent(this, ConfirmStartActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        try {
+            startActivity(dialogIntent)
+        } catch (e: Exception) {
+            Log.d(TAG, "Dialog launch deferred to notification: ${e.message}")
+        }
+    }
+
+    private fun showConfirmNotification() {
+        val confirmIntent = Intent(this, BluetoothService::class.java).apply {
+            action = CMD_CONFIRM_START
+        }
+        val confirmPending = PendingIntent.getService(
+            this,
+            11,
+            confirmIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val dismissIntent = Intent(this, BluetoothService::class.java).apply {
+            action = CMD_DISMISS_START
+        }
+        val dismissPending = PendingIntent.getService(
+            this,
+            12,
+            dismissIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val dialogIntent = Intent(this, ConfirmStartActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        val contentPending = PendingIntent.getActivity(
+            this,
+            13,
+            dialogIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = Notification.Builder(this, CHANNEL_CONFIRM)
+            .setContentTitle("Pokrenuti vožnju?")
+            .setContentText("Povezan je $CAR_NAME — potvrdi pokretanje snimanja.")
+            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setContentIntent(contentPending)
+            .addAction(Notification.Action.Builder(null, "Pokreni", confirmPending).build())
+            .addAction(Notification.Action.Builder(null, "Preskoči", dismissPending).build())
+            .setAutoCancel(true)
+            .build()
+
+        getSystemService(NotificationManager::class.java)
+            .notify(NOTIFICATION_CONFIRM_ID, notification)
+    }
+
+    private fun dismissConfirmNotification() {
+        getSystemService(NotificationManager::class.java)
+            .cancel(NOTIFICATION_CONFIRM_ID)
+    }
+
+    private fun scheduleStopRecording() {
+        cancelPendingStop()
+        val runnable = Runnable { stopDriverRecording() }
+        pendingStopRunnable = runnable
+        handler.postDelayed(runnable, STOP_DEBOUNCE_MS)
+    }
+
+    private fun cancelPendingStop() {
+        pendingStopRunnable?.let { handler.removeCallbacks(it) }
+        pendingStopRunnable = null
     }
 
     private fun startDriverRecording() {
-
         if (driverRecording) {
-            Log.d(TAG, "START ignored - already recording")
+            showToast("Vožnja je već aktivna")
             return
         }
-
         showToast("Šaljem START Driver...")
-
-        val uri = Uri.parse(
-            "com.trydriver.driver://actions?intent=start_recording"
-        )
-
-        val intent = Intent(
-            Intent.ACTION_VIEW,
-            uri
-        ).apply {
-            setPackage("com.trydriver.driver")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-
-        try {
-
-            startActivity(intent)
-
+        if (sendDriverIntent("start_recording")) {
             driverRecording = true
-
-            Log.d(
-                TAG,
-                "START Driver sent"
-            )
-
-        } catch (e: Exception) {
-
-            Log.e(
-                TAG,
-                "START Driver failed",
-                e
-            )
         }
     }
 
     private fun stopDriverRecording() {
-
         if (!driverRecording) {
             Log.d(TAG, "STOP ignored - not recording")
             return
         }
-
-        val uri = Uri.parse(
-            "com.trydriver.driver://actions?intent=stop_recording"
-        )
-
         showToast("Šaljem STOP Driver...")
+        if (sendDriverIntent("stop_recording")) {
+            driverRecording = false
+        }
+    }
 
-        val intent = Intent(
-            Intent.ACTION_VIEW,
-            uri
-        ).apply {
+    private fun sendDriverIntent(actionParam: String): Boolean {
+        val uri = Uri.parse("com.trydriver.driver://actions?intent=$actionParam")
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
             setPackage("com.trydriver.driver")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 
-        try {
-
+        return try {
             startActivity(intent)
-
-            driverRecording = false
-
-            Log.d(
-                TAG,
-                "STOP Driver sent"
-            )
-
+            true
         } catch (e: Exception) {
-
-            Log.e(
-                TAG,
-                "STOP Driver failed",
-                e
-            )
+            showToast("GREŠKA ($actionParam): ${e.javaClass.simpleName}")
+            Log.e(TAG, "Failed to send Driver intent: $actionParam", e)
+            false
         }
     }
 
-    private fun createNotificationChannel() {
-
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "Driver Bluetooth",
-            NotificationManager.IMPORTANCE_LOW
-        )
-
-        val manager =
-            getSystemService(NotificationManager::class.java)
-
-        manager.createNotificationChannel(channel)
+    private fun showToast(message: String) {
+        handler.post {
+            Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
+        }
     }
 
-    private fun createNotification(): Notification {
-
-        return Notification.Builder(
-            this,
-            CHANNEL_ID
+    private fun createNotificationChannels() {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_MONITOR, "Driver Bluetooth", NotificationManager.IMPORTANCE_LOW)
         )
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL_CONFIRM, "Potvrda vožnje", NotificationManager.IMPORTANCE_HIGH)
+        )
+    }
+
+    private fun createMonitorNotification(): Notification {
+        return Notification.Builder(this, CHANNEL_MONITOR)
             .setContentTitle("Driver Multimedia")
-            .setContentText("Bluetooth monitoring active")
-            .setSmallIcon(
-                android.R.drawable.stat_sys_data_bluetooth
-            )
+            .setContentText("Bluetooth monitoring active ($CAR_NAME)")
+            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setOngoing(true)
             .build()
     }
 
     override fun onDestroy() {
-
-        try {
-            unregisterReceiver(bluetoothReceiver)
-        } catch (_: Exception) {
+        cancelPendingStartPrompt()
+        cancelPendingStop()
+        if (isReceiverRegistered) {
+            try {
+                unregisterReceiver(bluetoothReceiver)
+            } catch (_: Exception) {
+            }
+            isReceiverRegistered = false
         }
-
-        Log.d(TAG, "BluetoothService stopped")
-
         super.onDestroy()
     }
 
-    override fun onBind(intent: Intent?): IBinder? {
-        return null
-    }
-
-    private fun showToast(message: String) {
-        Handler(Looper.getMainLooper()).post {
-            Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
-        }
-    }
+    override fun onBind(intent: Intent?): IBinder? = null
 }
