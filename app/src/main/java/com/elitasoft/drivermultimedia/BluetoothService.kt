@@ -25,7 +25,11 @@ class BluetoothService : Service() {
     companion object {
         private const val TAG = "DriverBluetooth"
         private const val CHANNEL_MONITOR = "driver_bluetooth"
-        private const val CHANNEL_CONFIRM = "driver_confirm"
+        private const val CHANNEL_CONFIRM = "driver_confirm_v2"
+        private const val PROMPT_COOLDOWN_MS = 30_000L
+
+        private var isPromptShowing = false
+        private var lastPromptTimestamp = 0L
 
         private const val NOTIFICATION_MONITOR_ID = 1001
         private const val NOTIFICATION_CONFIRM_ID = 1002
@@ -89,6 +93,7 @@ class BluetoothService : Service() {
                     scheduleStartConfirmation()
                 }
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
+                    isPromptShowing = false
                     cancelPendingStartPrompt()
                     dismissConfirmNotification()
                     showToast("BT prekinut, čekam 8s...")
@@ -109,10 +114,12 @@ class BluetoothService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             CMD_CONFIRM_START -> {
+                isPromptShowing = false
                 dismissConfirmNotification()
                 startDriverRecording()
             }
             CMD_DISMISS_START -> {
+                isPromptShowing = false
                 dismissConfirmNotification()
                 showToast("Pokretanje vožnje preskočeno")
             }
@@ -152,14 +159,18 @@ class BluetoothService : Service() {
     }
 
     private fun scheduleStartConfirmation() {
-        if (driverRecording) {
-            Log.d(TAG, "Confirmation skipped - already recording")
+        val now = System.currentTimeMillis()
+        if (driverRecording || isPromptShowing || (now - lastPromptTimestamp) < PROMPT_COOLDOWN_MS) {
             return
         }
         cancelPendingStartPrompt()
-        val runnable = Runnable { promptStartConfirmation() }
+        val runnable = Runnable {
+            lastPromptTimestamp = System.currentTimeMillis()
+            isPromptShowing = true
+            promptStartConfirmation()
+        }
         pendingStartPromptRunnable = runnable
-        handler.postDelayed(runnable, CONNECT_DELAY_MS)
+        handler.postDelayed(runnable, 2_500L)
     }
 
     private fun cancelPendingStartPrompt() {
@@ -292,9 +303,15 @@ class BluetoothService : Service() {
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_MONITOR, "Driver Bluetooth", NotificationManager.IMPORTANCE_LOW)
         )
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_CONFIRM, "Potvrda vožnje", NotificationManager.IMPORTANCE_HIGH)
-        )
+        val confirmChannel = NotificationChannel(
+            CHANNEL_CONFIRM,
+            "Potvrda vožnje",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            enableVibration(true)
+            setShowBadge(true)
+        }
+        manager.createNotificationChannel(confirmChannel)
     }
 
     private fun createMonitorNotification(): Notification {
