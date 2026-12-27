@@ -312,4 +312,8 @@ class BluetoothService : Service() {
             Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
         }
     }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        return START_STICKY
+    }
 }
